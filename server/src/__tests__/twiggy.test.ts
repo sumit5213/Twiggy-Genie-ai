@@ -3,7 +3,8 @@ import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createDbClient, DbClient } from '../db/client.js';
+import { DbClient } from '../db/client.js';
+import { createTestDb } from './testDb.js';
 import { seedDatabase } from '../db/seed.js';
 import { createApiRouter } from '../api/routes.js';
 import { createMcpRouter } from '../mcp/mcpRouter.js';
@@ -16,7 +17,7 @@ describe('Twiggy Commerce API, MCP Server & Guardrails', () => {
   let baseUrl = '';
 
   beforeAll(async () => {
-    db = await createDbClient({ sqlitePath: ':memory:' });
+    db = await createTestDb();
     await seedDatabase(db);
     simulator = new OrderSimulator(60); // Fast 60ms lifecycle steps for testing
 
@@ -45,7 +46,6 @@ describe('Twiggy Commerce API, MCP Server & Guardrails', () => {
   afterAll(async () => {
     simulator.stopAll();
     server.close();
-    await db.close();
   });
 
   async function createToken(profile: Record<string, unknown>): Promise<string> {

@@ -192,39 +192,31 @@ export function ProfileAndMcpModal({
             </div>
           </div>
 
-          {/* Optional BYOK LLM Configuration */}
+          {/* Optional BYOK Groq LLM Configuration */}
           <div className="p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-white">
               <Cpu className="w-4 h-4 text-orange-400" />
-              LLM Provider Override (Optional — defaults to server .env)
+              Groq LLM Override (Optional — defaults to server .env)
             </div>
-            <div className="grid sm:grid-cols-3 gap-2.5">
+            <div className="grid sm:grid-cols-2 gap-2.5">
+              <input
+                type="password"
+                placeholder="GROQ_API_KEY (optional BYOK)"
+                value={localLlm.apiKey}
+                onChange={(e) => setLocalLlm({ ...localLlm, provider: 'groq', apiKey: e.target.value })}
+                className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white"
+              />
               <select
-                value={localLlm.provider}
+                value={localLlm.model || 'openai/gpt-oss-20b'}
                 onChange={(e) =>
-                  setLocalLlm({ ...localLlm, provider: e.target.value as LlmOverrideConfig['provider'] })
+                  setLocalLlm({ ...localLlm, provider: 'groq', model: e.target.value })
                 }
                 className="px-3 py-2 rounded-xl bg-[#1c202c] border border-white/10 text-xs text-white"
               >
-                <option value="auto">Auto (.env)</option>
-                <option value="google">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="groq">Groq</option>
-                <option value="openrouter">OpenRouter</option>
+                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Recommended · Low Token)</option>
+                <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+                <option value="qwen/qwen3.8-27b">qwen/qwen3.8-27b</option>
               </select>
-              <input
-                type="password"
-                placeholder="API Key (optional BYOK)"
-                value={localLlm.apiKey}
-                onChange={(e) => setLocalLlm({ ...localLlm, apiKey: e.target.value })}
-                className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white"
-              />
-              <input
-                placeholder="Model override (e.g. gemini-2.5-flash)"
-                value={localLlm.model}
-                onChange={(e) => setLocalLlm({ ...localLlm, model: e.target.value })}
-                className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white"
-              />
             </div>
           </div>
 

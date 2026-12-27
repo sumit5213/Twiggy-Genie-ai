@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { DbClient } from './client.js';
+import { assertNoDbError, DbClient } from './client.js';
 import { initializeSchema } from './schema.js';
 import { CITY_PRESETS } from '../utils/cities.js';
 import { Dish, Restaurant } from '../types.js';
@@ -15,22 +15,26 @@ export function hashPassword(password: string): string {
   return crypto.createHmac('sha256', secret).update(password).digest('hex');
 }
 
-export async function seedDatabase(db: DbClient, force = false): Promise<{
+export async function seedDatabase(
+  db: DbClient,
+  force = false
+): Promise<{
   restaurantsSeeded: number;
   dishesSeeded: number;
   demoUsersSeeded: number;
 }> {
   await initializeSchema(db);
 
-  const countRow = await db.queryOne<{ cnt: number | string }>(
-    'SELECT COUNT(*) AS cnt FROM restaurants'
-  );
-  const existingCount = Number(countRow?.cnt ?? 0);
+  const { count: existingCount, error: countErr } = await db
+    .from('restaurants')
+    .select('id', { count: 'exact' })
+    .limit(1);
+  assertNoDbError(countErr, 'count restaurants');
 
   let restaurantsSeeded = 0;
   let dishesSeeded = 0;
 
-  if (existingCount === 0 || force) {
+  if ((existingCount ?? 0) === 0 || force) {
     const restaurantsRaw = JSON.parse(
       fs.readFileSync(path.join(DATA_DIR, 'restaurants.json'), 'utf8')
     ) as Restaurant[];
@@ -38,76 +42,57 @@ export async function seedDatabase(db: DbClient, force = false): Promise<{
       fs.readFileSync(path.join(DATA_DIR, 'dishes.json'), 'utf8')
     ) as Dish[];
 
-    await db.transaction(async (tx) => {
-      if (force) {
-        await tx.execute('DELETE FROM dishes');
-        await tx.execute('DELETE FROM restaurants');
-      }
-      for (const r of restaurantsRaw) {
-        await tx.execute(
-          `INSERT INTO restaurants (id, name, city, cuisine, description, lat, lng, rating, open_hours, is_open, price_band)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name,
-             city = excluded.city,
-             cuisine = excluded.cuisine,
-             description = excluded.description,
-             lat = excluded.lat,
-             lng = excluded.lng,
-             rating = excluded.rating,
-             open_hours = excluded.open_hours,
-             is_open = excluded.is_open,
-             price_band = excluded.price_band`,
-          [
-            r.id,
-            r.name,
-            r.city,
-            r.cuisine,
-            r.description,
-            r.lat,
-            r.lng,
-            r.rating,
-            r.open_hours,
-            r.is_open ? 1 : 0,
-            r.price_band,
-          ]
-        );
-        restaurantsSeeded += 1;
-      }
+    if (force) {
+      const { error: delDishErr } = await db.from('dishes').delete().neq('id', '__none__');
+      assertNoDbError(delDishErr, 'delete dishes');
+      const { error: delRestErr } = await db.from('restaurants').delete().neq('id', '__none__');
+      assertNoDbError(delRestErr, 'delete restaurants');
+    }
 
-      for (const d of dishesRaw) {
-        await tx.execute(
-          `INSERT INTO dishes (id, restaurant_id, name, veg_type, jain_friendly, spice_level, allergens_json, price, prep_minutes, rating)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             restaurant_id = excluded.restaurant_id,
-             name = excluded.name,
-             veg_type = excluded.veg_type,
-             jain_friendly = excluded.jain_friendly,
-             spice_level = excluded.spice_level,
-             allergens_json = excluded.allergens_json,
-             price = excluded.price,
-             prep_minutes = excluded.prep_minutes,
-             rating = excluded.rating`,
-          [
-            d.id,
-            d.restaurant_id,
-            d.name,
-            d.veg_type,
-            d.jain_friendly ? 1 : 0,
-            d.spice_level,
-            JSON.stringify(d.allergens ?? []),
-            d.price,
-            d.prep_minutes,
-            d.rating,
-          ]
-        );
-        dishesSeeded += 1;
-      }
-    });
+    const restRows = restaurantsRaw.map((r) => ({
+      id: r.id,
+      name: r.name,
+      city: r.city,
+      cuisine: r.cuisine,
+      description: r.description,
+      lat: r.lat,
+      lng: r.lng,
+      rating: r.rating,
+      open_hours: r.open_hours,
+      is_open: Boolean(r.is_open),
+      price_band: r.price_band,
+    }));
+
+    const { error: restUpsertErr } = await db
+      .from('restaurants')
+      .upsert(restRows, { onConflict: 'id' });
+    assertNoDbError(restUpsertErr, 'upsert restaurants');
+    restaurantsSeeded = restRows.length;
+
+    const dishRows = dishesRaw.map((d) => ({
+      id: d.id,
+      restaurant_id: d.restaurant_id,
+      name: d.name,
+      veg_type: d.veg_type,
+      jain_friendly: Boolean(d.jain_friendly),
+      spice_level: d.spice_level,
+      allergens_json: JSON.stringify(d.allergens ?? []),
+      price: d.price,
+      prep_minutes: d.prep_minutes,
+      rating: d.rating,
+    }));
+
+    const chunkSize = 500;
+    for (let i = 0; i < dishRows.length; i += chunkSize) {
+      const chunk = dishRows.slice(i, i + chunkSize);
+      const { error: dishUpsertErr } = await db
+        .from('dishes')
+        .upsert(chunk, { onConflict: 'id' });
+      assertNoDbError(dishUpsertErr, `upsert dishes batch ${i}`);
+      dishesSeeded += chunk.length;
+    }
   }
 
-  // Seed 3 demo personas (with realistic past order history for G2 Preference Memory!)
   const now = new Date().toISOString();
   const demoUsers = [
     {
@@ -141,39 +126,43 @@ export async function seedDatabase(db: DbClient, force = false): Promise<{
 
   let demoUsersSeeded = 0;
   for (const u of demoUsers) {
-    const existing = await db.queryOne<{ id: string }>(
-      'SELECT id FROM users WHERE id = ?',
-      [u.id]
-    );
+    const { data: existing, error: exErr } = await db
+      .from('users')
+      .select('id')
+      .eq('id', u.id)
+      .maybeSingle();
+    assertNoDbError(exErr, `check demo user ${u.id}`);
+
     if (!existing) {
       const preset = CITY_PRESETS[u.city];
-      await db.execute(
-        `INSERT INTO users (id, email, password_hash, name, city, address, lat, lng, diet, allergens_json, budget, is_eval, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-        [
-          u.id,
-          u.email,
-          hashPassword('twiggy123'),
-          u.name,
-          preset.name,
-          preset.defaultAddress,
-          preset.lat,
-          preset.lng,
-          u.diet,
-          JSON.stringify(u.allergens),
-          u.budget,
-          now,
-        ]
-      );
+      const { error: insErr } = await db.from('users').insert({
+        id: u.id,
+        email: u.email,
+        password_hash: hashPassword('twiggy123'),
+        name: u.name,
+        city: preset.name,
+        address: preset.defaultAddress,
+        lat: preset.lat,
+        lng: preset.lng,
+        diet: u.diet,
+        allergens_json: JSON.stringify(u.allergens),
+        budget: u.budget,
+        is_eval: false,
+        created_at: now,
+      });
+      assertNoDbError(insErr, `insert demo user ${u.id}`);
       demoUsersSeeded += 1;
     }
   }
 
-  // Seed past delivered orders for demo users so G2 Preference Memory works immediately
-  const existingOrder = await db.queryOne<{ id: string }>(
-    'SELECT id FROM orders WHERE user_id = ?',
-    ['user_demo_aarav']
-  );
+  const { data: existingOrder, error: ordCheckErr } = await db
+    .from('orders')
+    .select('id')
+    .eq('user_id', 'user_demo_aarav')
+    .limit(1)
+    .maybeSingle();
+  assertNoDbError(ordCheckErr, 'check demo order');
+
   if (!existingOrder) {
     const pastOrders = [
       {
@@ -205,7 +194,8 @@ export async function seedDatabase(db: DbClient, force = false): Promise<{
         prep_minutes: 15,
       },
     ];
-    for (const po of pastOrders) {
+
+    const orderRows = pastOrders.map((po) => {
       const items = [
         {
           id: 'ci_demo',
@@ -227,29 +217,32 @@ export async function seedDatabase(db: DbClient, force = false): Promise<{
       const deliveryFee = 25;
       const total = po.price + taxes + deliveryFee;
       const pastTs = new Date(Date.now() - 86400000 * 2).toISOString();
-      await db.execute(
-        `INSERT INTO orders (id, user_id, restaurant_id, restaurant_name, items_json, subtotal, delivery_fee, taxes, total, delivery_address, eta_minutes, status, status_history_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 24, 'DELIVERED', ?, ?, ?)`,
-        [
-          po.id,
-          po.user_id,
-          po.restaurant_id,
-          po.restaurant_name,
-          JSON.stringify(items),
-          po.price,
-          deliveryFee,
-          taxes,
-          total,
-          CITY_PRESETS.Bengaluru.defaultAddress,
-          JSON.stringify([
-            { status: 'PLACED', timestamp: pastTs, note: 'Order placed' },
-            { status: 'DELIVERED', timestamp: pastTs, note: 'Delivered to Indiranagar' },
-          ]),
-          pastTs,
-          pastTs,
-        ]
-      );
-    }
+      return {
+        id: po.id,
+        user_id: po.user_id,
+        restaurant_id: po.restaurant_id,
+        restaurant_name: po.restaurant_name,
+        items_json: JSON.stringify(items),
+        subtotal: po.price,
+        delivery_fee: deliveryFee,
+        taxes,
+        total,
+        delivery_address: CITY_PRESETS.Bengaluru.defaultAddress,
+        eta_minutes: 24,
+        status: 'DELIVERED',
+        status_history_json: JSON.stringify([
+          { status: 'PLACED', timestamp: pastTs, note: 'Order placed' },
+          { status: 'DELIVERED', timestamp: pastTs, note: 'Delivered to Indiranagar' },
+        ]),
+        created_at: pastTs,
+        updated_at: pastTs,
+      };
+    });
+
+    const { error: ordInsErr } = await db
+      .from('orders')
+      .upsert(orderRows, { onConflict: 'id' });
+    assertNoDbError(ordInsErr, 'insert demo past orders');
   }
 
   return { restaurantsSeeded, dishesSeeded, demoUsersSeeded };

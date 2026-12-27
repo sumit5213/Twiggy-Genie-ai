@@ -1,7 +1,8 @@
 import http from 'node:http';
 import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDbClient, DbClient } from '../db/client.js';
+import { DbClient } from '../db/client.js';
+import { createTestDb } from './testDb.js';
 import { seedDatabase } from '../db/seed.js';
 import { createApiRouter } from '../api/routes.js';
 import { createMcpRouter } from '../mcp/mcpRouter.js';
@@ -16,7 +17,7 @@ describe('Agent Tool Bridge Guardrails & Extended Commerce Flows', () => {
   let baseUrl = '';
 
   beforeAll(async () => {
-    db = await createDbClient({ sqlitePath: ':memory:' });
+    db = await createTestDb();
     await seedDatabase(db);
     simulator = new OrderSimulator(0);
 
@@ -45,7 +46,6 @@ describe('Agent Tool Bridge Guardrails & Extended Commerce Flows', () => {
   afterAll(async () => {
     simulator.stopAll();
     server.close();
-    await db.close();
   });
 
   it('blocks place_order in code inside Genie tool bridge when user has not explicitly confirmed', async () => {
@@ -73,12 +73,16 @@ describe('Agent Tool Bridge Guardrails & Extended Commerce Flows', () => {
       )) as any;
       expect(searchRes.restaurants.length).toBeGreaterThan(0);
 
-      const firstDish = searchRes.restaurants[0].sample_safe_dishes[0];
-      expect(firstDish).toBeTruthy();
-      expect(firstDish.price).toBeLessThanOrEqual(300);
-      expect(firstDish.spice_level).toBeGreaterThanOrEqual(4);
-      expect(firstDish.eta_minutes).toBeLessThanOrEqual(30);
-      expect(firstDish.allergens).not.toContain('peanut');
+      const firstCompactDish = searchRes.restaurants[0].dishes[0];
+      expect(firstCompactDish).toBeTruthy();
+      expect(firstCompactDish.price).toBeLessThanOrEqual(300);
+      expect(firstCompactDish.spice).toBeGreaterThanOrEqual(4);
+      expect(firstCompactDish.eta).toBeLessThanOrEqual(30);
+
+      // Full MCP trace preserves complete dish fields including allergens
+      const traceDish = (bridgeTurn1.traces[0].result as any).restaurants[0].sample_safe_dishes[0];
+      expect(traceDish.allergens).not.toContain('peanut');
+      const firstDish = firstCompactDish;
 
       await bridgeTurn1.tools.add_to_cart.execute!(
         { dish_id: firstDish.id, quantity: 1 },

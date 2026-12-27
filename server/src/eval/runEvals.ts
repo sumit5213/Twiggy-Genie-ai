@@ -3,7 +3,7 @@ import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import { createDbClient } from '../db/client.js';
 import { seedDatabase } from '../db/seed.js';
 import { OrderSimulator } from '../services/orderSimulator.js';
@@ -37,22 +37,22 @@ interface SampleIntent {
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
+dotenv.config();
 const INTENTS_PATH = path.resolve(__dirname, '../../data/intents.json');
 
 async function main() {
   const modelResolved = resolveLanguageModel();
   if (!modelResolved) {
-    console.error(
-      'ERROR: No LLM API key found in environment. Set GEMINI_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY in .env to run M6 end-to-end evals.'
-    );
+    console.error('ERROR: GROQ_API_KEY is required in .env to run M6 end-to-end evals.');
     process.exit(1);
   }
 
   const limitArg = process.argv.find((a) => a.startsWith('--limit='));
   const limit = limitArg ? Math.max(1, Number(limitArg.split('=')[1])) : 40;
 
-  // Boot isolated in-memory SQLite + real Express + /mcp server for faithful end-to-end evaluation
-  const db = await createDbClient({ sqlitePath: ':memory:' });
+  // Boot against configured Supabase PostgreSQL database
+  const db = await createDbClient();
   await seedDatabase(db);
   const simulator = new OrderSimulator(0);
 
@@ -255,7 +255,6 @@ async function main() {
 
   simulator.stopAll();
   server.close();
-  await db.close();
 }
 
 main().catch((err) => {

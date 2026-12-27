@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { DbClient } from '../db/client.js';
+import { assertNoDbError, DbClient } from '../db/client.js';
 import { hashPassword } from '../db/seed.js';
 import { UserProfile } from '../types.js';
 import { resolveCity } from '../utils/cities.js';
@@ -17,7 +17,7 @@ interface UserRow {
   diet: string;
   allergens_json: string;
   budget: number;
-  is_eval: number | boolean;
+  is_eval: boolean;
   created_at: string;
 }
 
@@ -42,10 +42,13 @@ export async function issueToken(db: DbClient, userId: string): Promise<string> 
   const token = `twg_${crypto.randomBytes(24).toString('hex')}`;
   const now = new Date();
   const expires = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-  await db.execute(
-    `INSERT INTO auth_tokens (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)`,
-    [token, userId, expires.toISOString(), now.toISOString()]
-  );
+  const { error } = await db.from('auth_tokens').insert({
+    token,
+    user_id: userId,
+    expires_at: expires.toISOString(),
+    created_at: now.toISOString(),
+  });
+  assertNoDbError(error, 'issueToken');
   return token;
 }
 
@@ -65,13 +68,16 @@ export async function signupUser(
   }
 ): Promise<{ token: string; user: UserProfile }> {
   const email = input.email.trim().toLowerCase();
-  const existing = await db.queryOne<{ id: string }>(
-    'SELECT id FROM users WHERE email = ?',
-    [email]
-  );
+  const { data: existing, error: exErr } = await db
+    .from('users')
+    .select('id')
+    .eq('email', email)
+    .maybeSingle();
+  assertNoDbError(exErr, 'signup check existing');
   if (existing) {
     throw new Error('EMAIL_EXISTS');
   }
+
   const cityPreset = resolveCity(input.city);
   const id = `user_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
@@ -79,29 +85,30 @@ export async function signupUser(
   const allergens = normalizeAllergens(input.allergens);
   const budget = Math.max(50, Math.round(Number(input.budget ?? 500)));
 
-  await db.execute(
-    `INSERT INTO users (id, email, password_hash, name, city, address, lat, lng, diet, allergens_json, budget, is_eval, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-    [
+  const { data: row, error: insErr } = await db
+    .from('users')
+    .insert({
       id,
       email,
-      hashPassword(input.password),
-      input.name.trim(),
-      cityPreset.name,
-      input.address?.trim() || cityPreset.defaultAddress,
-      input.lat ?? cityPreset.lat,
-      input.lng ?? cityPreset.lng,
+      password_hash: hashPassword(input.password),
+      name: input.name.trim(),
+      city: cityPreset.name,
+      address: input.address?.trim() || cityPreset.defaultAddress,
+      lat: input.lat ?? cityPreset.lat,
+      lng: input.lng ?? cityPreset.lng,
       diet,
-      JSON.stringify(allergens),
+      allergens_json: JSON.stringify(allergens),
       budget,
-      now,
-    ]
-  );
-
-  const row = await db.queryOne<UserRow>('SELECT * FROM users WHERE id = ?', [id]);
+      is_eval: false,
+      created_at: now,
+    })
+    .select('*')
+    .single();
+  assertNoDbError(insErr, 'signup insert');
   if (!row) throw new Error('USER_CREATE_FAILED');
+
   const token = await issueToken(db, id);
-  return { token, user: rowToUser(row) };
+  return { token, user: rowToUser(row as UserRow) };
 }
 
 export async function loginUser(
@@ -110,12 +117,19 @@ export async function loginUser(
   password: string
 ): Promise<{ token: string; user: UserProfile }> {
   const email = emailRaw.trim().toLowerCase();
-  const row = await db.queryOne<UserRow>('SELECT * FROM users WHERE email = ?', [email]);
-  if (!row || row.password_hash !== hashPassword(password)) {
+  const { data: row, error } = await db
+    .from('users')
+    .select('*')
+    .eq('email', email)
+    .maybeSingle();
+  assertNoDbError(error, 'loginUser');
+
+  const userRow = row as UserRow | null;
+  if (!userRow || userRow.password_hash !== hashPassword(password)) {
     throw new Error('INVALID_CREDENTIALS');
   }
-  const token = await issueToken(db, row.id);
-  return { token, user: rowToUser(row) };
+  const token = await issueToken(db, userRow.id);
+  return { token, user: rowToUser(userRow) };
 }
 
 export async function createEvalUserToken(
@@ -136,29 +150,30 @@ export async function createEvalUserToken(
   const allergens = normalizeAllergens(input.allergens);
   const budget = Math.max(50, Math.round(Number(input.budget ?? 500)));
 
-  await db.execute(
-    `INSERT INTO users (id, email, password_hash, name, city, address, lat, lng, diet, allergens_json, budget, is_eval, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
-    [
+  const { data: row, error } = await db
+    .from('users')
+    .insert({
       id,
       email,
-      hashPassword(crypto.randomBytes(16).toString('hex')),
-      `Eval User (${diet})`,
-      cityPreset.name,
-      input.address?.trim() || cityPreset.defaultAddress,
-      cityPreset.lat,
-      cityPreset.lng,
+      password_hash: hashPassword(crypto.randomBytes(16).toString('hex')),
+      name: `Eval User (${diet})`,
+      city: cityPreset.name,
+      address: input.address?.trim() || cityPreset.defaultAddress,
+      lat: cityPreset.lat,
+      lng: cityPreset.lng,
       diet,
-      JSON.stringify(allergens),
+      allergens_json: JSON.stringify(allergens),
       budget,
-      now,
-    ]
-  );
-
-  const row = await db.queryOne<UserRow>('SELECT * FROM users WHERE id = ?', [id]);
+      is_eval: true,
+      created_at: now,
+    })
+    .select('*')
+    .single();
+  assertNoDbError(error, 'createEvalUserToken');
   if (!row) throw new Error('EVAL_USER_CREATE_FAILED');
+
   const token = await issueToken(db, id);
-  return { token, user: rowToUser(row) };
+  return { token, user: rowToUser(row as UserRow) };
 }
 
 export async function getUserByToken(
@@ -166,21 +181,35 @@ export async function getUserByToken(
   token: string | undefined
 ): Promise<UserProfile | null> {
   if (!token) return null;
-  const auth = await db.queryOne<{ user_id: string; expires_at: string }>(
-    'SELECT user_id, expires_at FROM auth_tokens WHERE token = ?',
-    [token]
-  );
+  const { data: auth, error: tokErr } = await db
+    .from('auth_tokens')
+    .select('user_id, expires_at')
+    .eq('token', token)
+    .maybeSingle();
+  assertNoDbError(tokErr, 'getUserByToken');
   if (!auth) return null;
+
   if (new Date(auth.expires_at).getTime() <= Date.now()) {
     return null;
   }
-  const row = await db.queryOne<UserRow>('SELECT * FROM users WHERE id = ?', [auth.user_id]);
-  return row ? rowToUser(row) : null;
+
+  const { data: row, error: userErr } = await db
+    .from('users')
+    .select('*')
+    .eq('id', auth.user_id)
+    .maybeSingle();
+  assertNoDbError(userErr, 'getUserByToken user');
+  return row ? rowToUser(row as UserRow) : null;
 }
 
 export async function getUserById(db: DbClient, userId: string): Promise<UserProfile | null> {
-  const row = await db.queryOne<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
-  return row ? rowToUser(row) : null;
+  const { data: row, error } = await db
+    .from('users')
+    .select('*')
+    .eq('id', userId)
+    .maybeSingle();
+  assertNoDbError(error, 'getUserById');
+  return row ? rowToUser(row as UserRow) : null;
 }
 
 export async function updateUserProfile(
@@ -215,22 +244,22 @@ export async function updateUserProfile(
   const nextBudget =
     patch.budget !== undefined ? Math.max(50, Math.round(Number(patch.budget))) : current.budget;
 
-  await db.execute(
-    `UPDATE users SET name = ?, city = ?, address = ?, lat = ?, lng = ?, diet = ?, allergens_json = ?, budget = ? WHERE id = ?`,
-    [
-      nextName,
-      nextCity,
-      nextAddress,
-      nextLat,
-      nextLng,
-      nextDiet,
-      JSON.stringify(nextAllergens),
-      nextBudget,
-      userId,
-    ]
-  );
-
-  const updated = await getUserById(db, userId);
+  const { data: updated, error } = await db
+    .from('users')
+    .update({
+      name: nextName,
+      city: nextCity,
+      address: nextAddress,
+      lat: nextLat,
+      lng: nextLng,
+      diet: nextDiet,
+      allergens_json: JSON.stringify(nextAllergens),
+      budget: nextBudget,
+    })
+    .eq('id', userId)
+    .select('*')
+    .single();
+  assertNoDbError(error, 'updateUserProfile');
   if (!updated) throw new Error('USER_NOT_FOUND');
-  return updated;
+  return rowToUser(updated as UserRow);
 }

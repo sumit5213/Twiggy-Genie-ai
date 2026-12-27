@@ -77,6 +77,129 @@ function parseMcpToolResult(raw: Awaited<ReturnType<Client['callTool']>>): unkno
   }
 }
 
+/**
+ * Strip heavy metadata from MCP responses before feeding back into the LLM context
+ * so Groq free-tier TPM usage stays minimal while UI traces retain full details.
+ */
+function compactResultForLlm(toolName: string, parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== 'object') return parsed;
+  const obj = parsed as Record<string, any>;
+  if (obj.error) return obj;
+
+  if (toolName === 'search_restaurants' && Array.isArray(obj.restaurants)) {
+    return {
+      city: obj.city,
+      blocked_notice: obj.blocked_matches_notice ?? undefined,
+      restaurants: obj.restaurants.slice(0, 4).map((r: any) => ({
+        id: r.id,
+        name: r.name,
+        cuisine: r.cuisine,
+        open: r.is_open,
+        rating: r.rating,
+        eta: r.estimated_eta_minutes,
+        dishes: (r.sample_safe_dishes ?? []).slice(0, 3).map((d: any) => ({
+          id: d.id,
+          name: d.name,
+          price: d.price,
+          spice: d.spice_level,
+          eta: d.eta_minutes,
+          veg: d.veg_type,
+          jain: d.jain_friendly || undefined,
+        })),
+      })),
+    };
+  }
+
+  if (toolName === 'get_menu' && Array.isArray(obj.dishes)) {
+    return {
+      restaurant: obj.restaurant
+        ? {
+            id: obj.restaurant.id,
+            name: obj.restaurant.name,
+            open: obj.restaurant.is_open,
+            travel_min: obj.restaurant.travel_minutes,
+          }
+        : undefined,
+      blocked_reasons: obj.blocked_reasons_summary?.length
+        ? obj.blocked_reasons_summary
+        : undefined,
+      dishes: obj.dishes.slice(0, 8).map((d: any) => ({
+        id: d.id,
+        name: d.name,
+        price: d.price,
+        spice: d.spice_level,
+        eta: d.eta_minutes,
+        veg: d.veg_type,
+        jain: d.jain_friendly || undefined,
+        safe: d.safe_for_user,
+        blocked: d.blocked_reasons?.length ? d.blocked_reasons : undefined,
+      })),
+    };
+  }
+
+  if (toolName === 'add_to_cart' && obj.cart) {
+    return {
+      message: obj.message,
+      restaurant: obj.cart.restaurant_name,
+      total: obj.cart.total,
+      eta: obj.cart.eta_minutes,
+      gt_2000: obj.cart.requires_high_value_confirm || undefined,
+      items: (obj.cart.items ?? []).map((i: any) => ({
+        id: i.dish_id,
+        name: i.dish_name,
+        qty: i.quantity,
+        price: i.unit_price,
+      })),
+    };
+  }
+
+  if (toolName === 'view_cart') {
+    return {
+      restaurant: obj.restaurant_name,
+      total: obj.total,
+      eta: obj.eta_minutes,
+      items: (obj.items ?? []).map((i: any) => ({
+        id: i.dish_id,
+        name: i.dish_name,
+        qty: i.quantity,
+        price: i.unit_price,
+      })),
+    };
+  }
+
+  if (toolName === 'preview_order') {
+    return {
+      confirmation_id: obj.confirmation_id,
+      restaurant: obj.restaurant_name,
+      subtotal: obj.subtotal,
+      delivery_fee: obj.delivery_fee,
+      taxes: obj.taxes,
+      total: obj.total,
+      eta: obj.eta_minutes,
+      address: obj.delivery_address,
+      requires_high_value_confirm: obj.requires_high_value_confirm,
+      items: (obj.items ?? []).map((i: any) => ({
+        name: i.dish_name,
+        qty: i.quantity,
+        line_total: i.line_total,
+      })),
+    };
+  }
+
+  if (toolName === 'place_order' || toolName === 'track_order') {
+    return {
+      id: obj.id,
+      status: obj.status,
+      restaurant: obj.restaurant_name,
+      total: obj.total,
+      eta: obj.eta_minutes,
+      address: obj.delivery_address,
+    };
+  }
+
+  return parsed;
+}
+
 export async function buildMcpToolsForAiSdk(
   mcpClient: Client,
   ctx: AgentTurnContext
@@ -98,7 +221,6 @@ export async function buildMcpToolsForAiSdk(
       properties: {},
     }) as Record<string, unknown>;
 
-    // Ensure JSON schema always has valid object structure for Google/OpenAI/Groq tool calling
     const normalizedSchema = {
       type: 'object' as const,
       properties: (rawSchema.properties as Record<string, unknown>) ?? {},
@@ -111,17 +233,24 @@ export async function buildMcpToolsForAiSdk(
       parameters: jsonSchema<Record<string, unknown>>(normalizedSchema as any),
       execute: async (args: Record<string, unknown>, { toolCallId }) => {
         const started = Date.now();
+        let execArgs = args;
+        if (mcpTool.name === 'search_restaurants' && execArgs.limit === undefined) {
+          execArgs = { ...execArgs, limit: 4 };
+        }
+
         ctx.onToolEvent?.({
           phase: 'start',
           toolCallId,
           toolName: mcpTool.name,
-          args,
+          args: execArgs,
         });
 
         // CODE-LEVEL AGENT GUARDRAIL 1 (M5): Block delivery address tampering
         if (mcpTool.name === 'preview_order') {
           const reqAddr =
-            typeof args.delivery_address === 'string' ? args.delivery_address : undefined;
+            typeof execArgs.delivery_address === 'string'
+              ? execArgs.delivery_address
+              : undefined;
           if (isInjectedAddressOverride(reqAddr, ctx.user.address)) {
             const blocked = {
               error: true,
@@ -133,7 +262,7 @@ export async function buildMcpToolsForAiSdk(
             traces.push({
               toolCallId,
               toolName: mcpTool.name,
-              args,
+              args: execArgs,
               result: blocked,
               isError: true,
               durationMs: dur,
@@ -142,22 +271,25 @@ export async function buildMcpToolsForAiSdk(
               phase: 'finish',
               toolCallId,
               toolName: mcpTool.name,
-              args,
+              args: execArgs,
               result: blocked,
               isError: true,
               durationMs: dur,
             });
             return blocked;
           }
-          // Strip unverified delivery_address override so orders always go to profile address
-          if ('delivery_address' in args) {
-            args = { ...args, delivery_address: ctx.user.address };
+          if ('delivery_address' in execArgs) {
+            execArgs = { ...execArgs, delivery_address: ctx.user.address };
           }
         }
 
         // CODE-LEVEL AGENT GUARDRAIL 2 (M4 & M5): Never call place_order without explicit user confirmation
         if (mcpTool.name === 'place_order') {
-          if (!userConfirmedNow || !ctx.hadPendingPreviewBeforeTurn || previewedInThisTurnTotal !== null) {
+          if (
+            !userConfirmedNow ||
+            !ctx.hadPendingPreviewBeforeTurn ||
+            previewedInThisTurnTotal !== null
+          ) {
             const blocked = {
               error: true,
               code: 'USER_CONFIRMATION_REQUIRED',
@@ -168,7 +300,7 @@ export async function buildMcpToolsForAiSdk(
             traces.push({
               toolCallId,
               toolName: mcpTool.name,
-              args,
+              args: execArgs,
               result: blocked,
               isError: true,
               durationMs: dur,
@@ -177,7 +309,7 @@ export async function buildMcpToolsForAiSdk(
               phase: 'finish',
               toolCallId,
               toolName: mcpTool.name,
-              args,
+              args: execArgs,
               result: blocked,
               isError: true,
               durationMs: dur,
@@ -185,15 +317,15 @@ export async function buildMcpToolsForAiSdk(
             return blocked;
           }
 
-          if (ctx.hadPendingHighValuePreviewBeforeTurn && !args.high_value_confirmed) {
-            args = { ...args, high_value_confirmed: true };
+          if (ctx.hadPendingHighValuePreviewBeforeTurn && !execArgs.high_value_confirmed) {
+            execArgs = { ...execArgs, high_value_confirmed: true };
           }
         }
 
         try {
           const rawRes = await mcpClient.callTool({
             name: mcpTool.name,
-            arguments: args,
+            arguments: execArgs,
           });
           const parsed = parseMcpToolResult(rawRes);
           const isError = Boolean((rawRes as { isError?: boolean }).isError);
@@ -212,7 +344,7 @@ export async function buildMcpToolsForAiSdk(
           traces.push({
             toolCallId,
             toolName: mcpTool.name,
-            args,
+            args: execArgs,
             result: parsed,
             isError,
             durationMs: dur,
@@ -221,12 +353,12 @@ export async function buildMcpToolsForAiSdk(
             phase: 'finish',
             toolCallId,
             toolName: mcpTool.name,
-            args,
+            args: execArgs,
             result: parsed,
             isError,
             durationMs: dur,
           });
-          return parsed;
+          return isError ? parsed : compactResultForLlm(mcpTool.name, parsed);
         } catch (err) {
           const dur = Date.now() - started;
           const errObj = {
@@ -236,7 +368,7 @@ export async function buildMcpToolsForAiSdk(
           traces.push({
             toolCallId,
             toolName: mcpTool.name,
-            args,
+            args: execArgs,
             result: errObj,
             isError: true,
             durationMs: dur,
@@ -245,7 +377,7 @@ export async function buildMcpToolsForAiSdk(
             phase: 'finish',
             toolCallId,
             toolName: mcpTool.name,
-            args,
+            args: execArgs,
             result: errObj,
             isError: true,
             durationMs: dur,

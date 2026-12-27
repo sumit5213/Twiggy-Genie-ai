@@ -22,19 +22,13 @@ export class OrderSimulator {
     this.emitter.setMaxListeners(200);
   }
 
-  onOrderUpdate(
-    orderId: string,
-    listener: (order: OrderRecord) => void
-  ): () => void {
+  onOrderUpdate(orderId: string, listener: (order: OrderRecord) => void): () => void {
     const channel = `order:${orderId}`;
     this.emitter.on(channel, listener);
     return () => this.emitter.off(channel, listener);
   }
 
-  onUserOrderUpdate(
-    userId: string,
-    listener: (order: OrderRecord) => void
-  ): () => void {
+  onUserOrderUpdate(userId: string, listener: (order: OrderRecord) => void): () => void {
     const channel = `user:${userId}`;
     this.emitter.on(channel, listener);
     return () => this.emitter.off(channel, listener);
@@ -55,25 +49,13 @@ export class OrderSimulator {
     if (stepIndex >= ORDER_TRANSITIONS.length) return;
     const timer = setTimeout(async () => {
       try {
-        const row = await db.queryOne<{
-          id: string;
-          user_id: string;
-          restaurant_id: string;
-          restaurant_name: string;
-          items_json: string;
-          subtotal: number;
-          delivery_fee: number;
-          taxes: number;
-          total: number;
-          delivery_address: string;
-          eta_minutes: number;
-          status: OrderStatus;
-          status_history_json: string;
-          created_at: string;
-          updated_at: string;
-        }>('SELECT * FROM orders WHERE id = ?', [orderId]);
+        const { data: row, error } = await db
+          .from('orders')
+          .select('*')
+          .eq('id', orderId)
+          .maybeSingle();
 
-        if (!row || row.status === 'CANCELLED' || row.status === 'DELIVERED') {
+        if (error || !row || row.status === 'CANCELLED' || row.status === 'DELIVERED') {
           this.clearTimer(orderId);
           return;
         }
@@ -87,10 +69,19 @@ export class OrderSimulator {
           note: next.note,
         });
 
-        await db.execute(
-          `UPDATE orders SET status = ?, status_history_json = ?, updated_at = ? WHERE id = ?`,
-          [next.status, JSON.stringify(history), now, orderId]
-        );
+        const { error: updErr } = await db
+          .from('orders')
+          .update({
+            status: next.status,
+            status_history_json: JSON.stringify(history),
+            updated_at: now,
+          })
+          .eq('id', orderId);
+
+        if (updErr) {
+          this.clearTimer(orderId);
+          return;
+        }
 
         const updated: OrderRecord = {
           id: row.id,
@@ -117,7 +108,6 @@ export class OrderSimulator {
       }
     }, this.stepMs);
 
-    // Unref so tests/CLI scripts don't hang waiting for timers
     if (typeof timer.unref === 'function') {
       timer.unref();
     }

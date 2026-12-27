@@ -129,7 +129,7 @@ export interface ProfilePayload {
 }
 
 export interface LlmOverrideConfig {
-  provider: 'auto' | 'google' | 'openai' | 'groq' | 'openrouter';
+  provider: 'groq';
   apiKey: string;
   model: string;
 }

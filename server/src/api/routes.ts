@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import { z } from 'zod';
-import { DbClient } from '../db/client.js';
+import { assertNoDbError, DbClient } from '../db/client.js';
 import {
   createEvalUserToken,
   getUserByToken,
@@ -101,15 +101,11 @@ export function createApiRouter(
     res.json({
       ok: true,
       service: 'twiggy-commerce-mcp',
+      database: 'supabase',
+      llm_provider: 'groq',
       cities: Object.keys(CITY_PRESETS),
       time_context: getTimeOfDayContext(),
-      llm_configured: Boolean(
-        process.env.GEMINI_API_KEY ||
-          process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
-          process.env.OPENAI_API_KEY ||
-          process.env.GROQ_API_KEY ||
-          process.env.OPENROUTER_API_KEY
-      ),
+      llm_configured: Boolean(process.env.GROQ_API_KEY?.trim()),
     });
   });
 
@@ -391,13 +387,15 @@ export function createApiRouter(
   router.get('/group-orders/:code', async (req, res) => {
     try {
       const group = await getGroupOrder(db, String(req.params.code));
-      const dishes = await db.query(
-        'SELECT id, name, veg_type, jain_friendly, spice_level, allergens_json, price, prep_minutes, rating FROM dishes WHERE restaurant_id = ? ORDER BY rating DESC',
-        [group.restaurant_id]
-      );
+      const { data: dishes, error } = await db
+        .from('dishes')
+        .select('id, name, veg_type, jain_friendly, spice_level, allergens_json, price, prep_minutes, rating')
+        .eq('restaurant_id', group.restaurant_id)
+        .order('rating', { ascending: false });
+      assertNoDbError(error, 'group-orders menu');
       res.json({
         group,
-        menu: dishes.map((d: any) => ({
+        menu: (dishes ?? []).map((d: any) => ({
           ...d,
           jain_friendly: Boolean(d.jain_friendly),
           allergens: JSON.parse(d.allergens_json || '[]'),
@@ -434,35 +432,43 @@ export function createApiRouter(
 
   // Chat history & Genie streaming chat
   router.get('/chat/history', requireAuth, async (req: AuthedRequest, res) => {
-    const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : 'default';
-    const rows = await db.query<{
-      id: string;
-      role: string;
-      content: string;
-      tool_calls_json: string;
-      created_at: string;
-    }>(
-      'SELECT id, role, content, tool_calls_json, created_at FROM chat_messages WHERE user_id = ? AND session_id = ? ORDER BY created_at ASC LIMIT 100',
-      [req.user!.id, sessionId]
-    );
-    res.json({
-      messages: rows.map((r) => ({
-        id: r.id,
-        role: r.role,
-        content: r.content,
-        tool_calls: JSON.parse(r.tool_calls_json || '[]'),
-        created_at: r.created_at,
-      })),
-    });
+    try {
+      const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : 'default';
+      const { data: rows, error } = await db
+        .from('chat_messages')
+        .select('id, role, content, tool_calls_json, created_at')
+        .eq('user_id', req.user!.id)
+        .eq('session_id', sessionId)
+        .order('created_at', { ascending: true })
+        .limit(100);
+      assertNoDbError(error, 'chat history');
+      res.json({
+        messages: (rows ?? []).map((r: any) => ({
+          id: r.id,
+          role: r.role,
+          content: r.content,
+          tool_calls: JSON.parse(r.tool_calls_json || '[]'),
+          created_at: r.created_at,
+        })),
+      });
+    } catch (err) {
+      handleErr(res, err);
+    }
   });
 
   router.delete('/chat/history', requireAuth, async (req: AuthedRequest, res) => {
-    const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : 'default';
-    await db.execute('DELETE FROM chat_messages WHERE user_id = ? AND session_id = ?', [
-      req.user!.id,
-      sessionId,
-    ]);
-    res.json({ ok: true });
+    try {
+      const sessionId = typeof req.query.session_id === 'string' ? req.query.session_id : 'default';
+      const { error } = await db
+        .from('chat_messages')
+        .delete()
+        .eq('user_id', req.user!.id)
+        .eq('session_id', sessionId);
+      assertNoDbError(error, 'delete chat history');
+      res.json({ ok: true });
+    } catch (err) {
+      handleErr(res, err);
+    }
   });
 
   router.post('/chat', requireAuth, async (req: AuthedRequest, res) => {

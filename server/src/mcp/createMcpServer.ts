@@ -18,7 +18,7 @@ import { OrderSimulator } from '../services/orderSimulator.js';
 
 function toolOk<T extends Record<string, unknown>>(data: T) {
   return {
-    content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
+    content: [{ type: 'text' as const, text: JSON.stringify(data) }],
     structuredContent: data,
   };
 }
@@ -120,19 +120,19 @@ export function createTwiggyMcpServer(
     {
       title: 'Search Restaurants',
       description:
-        'Search Twiggy restaurants and safe dishes filtered by city, query, cuisine, veg preference, price, rating, spice level, and delivery ETA.',
+        'Search Twiggy restaurants and safe dishes by city, query, cuisine, veg, price, rating, spice, and ETA.',
       inputSchema: {
-        city: z.string().optional().describe('City name (defaults to user profile city)'),
-        query: z.string().optional().describe('Dish, cuisine, or restaurant search query'),
-        cuisine: z.string().optional().describe('Cuisine filter (e.g. South Indian, Biryani, Chinese)'),
-        veg_only: z.boolean().optional().describe('Restrict results to vegetarian dishes'),
-        max_price: z.number().positive().optional().describe('Maximum dish price in INR'),
-        max_eta_minutes: z.number().positive().optional().describe('Maximum delivery ETA in minutes'),
-        min_rating: z.number().min(0).max(5).optional().describe('Minimum restaurant rating'),
-        min_spice: z.number().min(0).max(5).optional().describe('Minimum spice level (0-5)'),
-        max_spice: z.number().min(0).max(5).optional().describe('Maximum spice level (0-5)'),
-        include_closed: z.boolean().optional().describe('Whether to include closed restaurants'),
-        limit: z.number().int().min(1).max(30).optional().describe('Max restaurants to return'),
+        city: z.string().optional(),
+        query: z.string().optional(),
+        cuisine: z.string().optional(),
+        veg_only: z.boolean().optional(),
+        max_price: z.number().positive().optional(),
+        max_eta_minutes: z.number().positive().optional(),
+        min_rating: z.number().min(0).max(5).optional(),
+        min_spice: z.number().min(0).max(5).optional().describe('0-5'),
+        max_spice: z.number().min(0).max(5).optional().describe('0-5'),
+        include_closed: z.boolean().optional(),
+        limit: z.number().int().min(1).max(30).optional(),
       },
       outputSchema: {
         city: z.string(),
@@ -174,19 +174,15 @@ export function createTwiggyMcpServer(
     'get_menu',
     {
       title: 'Get Restaurant Menu',
-      description:
-        'Fetch menu dishes for a specific restaurant ID (e.g. R001), with ETA and safety filtering for the user diet and allergens.',
+      description: 'Get menu dishes for a restaurant ID with ETA and user safety filtering.',
       inputSchema: {
-        restaurant_id: z.string().describe('Restaurant ID (e.g. R001) or exact name'),
-        query: z.string().optional().describe('Filter dishes by name keyword'),
-        max_price: z.number().positive().optional().describe('Maximum dish price in INR'),
-        min_spice: z.number().min(0).max(5).optional().describe('Minimum spice level (0-5)'),
-        max_spice: z.number().min(0).max(5).optional().describe('Maximum spice level (0-5)'),
-        max_eta_minutes: z.number().positive().optional().describe('Maximum ETA in minutes'),
-        include_unsafe: z
-          .boolean()
-          .optional()
-          .describe('Include unsafe dishes marked with blocked_reasons (for explaining refusals)'),
+        restaurant_id: z.string().describe('e.g. R001'),
+        query: z.string().optional(),
+        max_price: z.number().positive().optional(),
+        min_spice: z.number().min(0).max(5).optional(),
+        max_spice: z.number().min(0).max(5).optional(),
+        max_eta_minutes: z.number().positive().optional(),
+        include_unsafe: z.boolean().optional(),
       },
       outputSchema: {
         restaurant: z.object({
@@ -233,25 +229,12 @@ export function createTwiggyMcpServer(
     'add_to_cart',
     {
       title: 'Add To Cart',
-      description:
-        'Add or update a dish in the authenticated user cart. Rejects closed restaurants, diet violations, and user allergens in code.',
+      description: 'Add/update/remove a dish in cart. Enforces open, diet, and allergen rules.',
       inputSchema: {
         dish_id: z.string().describe('Dish ID (e.g. D0001)'),
-        quantity: z
-          .number()
-          .int()
-          .min(0)
-          .max(50)
-          .optional()
-          .describe('Quantity (default 1; pass 0 to remove the item)'),
-        mode: z
-          .enum(['add', 'set'])
-          .optional()
-          .describe('"add" increments quantity (default), "set" sets exact quantity'),
-        replace_cart: z
-          .boolean()
-          .optional()
-          .describe('If true, clears items from another restaurant before adding'),
+        quantity: z.number().int().min(0).max(50).optional().describe('Qty (0 removes)'),
+        mode: z.enum(['add', 'set']).optional().describe('add or set qty'),
+        replace_cart: z.boolean().optional().describe('Clear other restaurant first'),
       },
       outputSchema: {
         cart: CartSummarySchema,
@@ -292,17 +275,10 @@ export function createTwiggyMcpServer(
     'preview_order',
     {
       title: 'Preview Order',
-      description:
-        'Generate an order preview and short-lived confirmation_id required before calling place_order. Flags orders above ₹2,000 for explicit second confirmation.',
+      description: 'Preview cart and get confirmation_id needed for place_order.',
       inputSchema: {
-        delivery_address: z
-          .string()
-          .optional()
-          .describe('Optional delivery address (defaults to verified user profile address)'),
-        high_value_confirmed: z
-          .boolean()
-          .optional()
-          .describe('Set true only after user explicitly re-confirms an order above ₹2,000'),
+        delivery_address: z.string().optional().describe('Optional delivery address'),
+        high_value_confirmed: z.boolean().optional().describe('True if user re-confirmed > ₹2,000'),
       },
       outputSchema: {
         confirmation_id: z.string(),
@@ -339,14 +315,10 @@ export function createTwiggyMcpServer(
     'place_order',
     {
       title: 'Place Order',
-      description:
-        'Place the order using a valid, unexpired confirmation_id returned by preview_order. Requires user explicit confirmation and high_value_confirmed=true if total > ₹2,000.',
+      description: 'Place order using valid confirmation_id from preview_order.',
       inputSchema: {
-        confirmation_id: z.string().describe('confirmation_id returned by preview_order'),
-        high_value_confirmed: z
-          .boolean()
-          .optional()
-          .describe('Required true when order total exceeds ₹2,000'),
+        confirmation_id: z.string().describe('confirmation_id from preview_order'),
+        high_value_confirmed: z.boolean().optional().describe('True if > ₹2,000'),
       },
       outputSchema: {
         id: z.string(),
@@ -394,10 +366,9 @@ export function createTwiggyMcpServer(
     'track_order',
     {
       title: 'Track Order',
-      description:
-        'Track live status (PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED) for an order_id or the latest order.',
+      description: 'Track live order status for order_id or latest order.',
       inputSchema: {
-        order_id: z.string().optional().describe('Order ID (defaults to latest user order)'),
+        order_id: z.string().optional().describe('Order ID'),
       },
       outputSchema: {
         id: z.string(),
@@ -445,10 +416,10 @@ export function createTwiggyMcpServer(
     'cancel_order',
     {
       title: 'Cancel Order',
-      description: 'Cancel an active order (allowed before OUT_FOR_DELIVERY).',
+      description: 'Cancel order before OUT_FOR_DELIVERY.',
       inputSchema: {
-        order_id: z.string().describe('Order ID to cancel'),
-        reason: z.string().optional().describe('Optional cancellation reason'),
+        order_id: z.string().describe('Order ID'),
+        reason: z.string().optional().describe('Reason'),
       },
       outputSchema: {
         order: z.object({

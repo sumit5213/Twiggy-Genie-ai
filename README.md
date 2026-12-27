@@ -9,8 +9,8 @@ Twiggy Genie is a full-stack AI food-ordering platform across 6 Indian cities (B
 - **`server/` (Express + TypeScript + `@modelcontextprotocol/sdk` + Vercel AI SDK)**
   - **Commerce API (`/api/*`)**: Signup/login, profile management, restaurant/menu search with Haversine distance-based ETA (`prep_minutes + travel_minutes`), cart management, order previews/placement, live order-status simulator (`PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED`), SSE live updates (`/api/orders/stream`), and shareable group orders.
   - **Remote MCP Server (`/mcp`)**: Streamable HTTP transport (`StreamableHTTPServerTransport`), authenticated per user via `Authorization: Bearer <token>`, exposing 8 typed tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
-  - **Database**: Zero-config local SQLite (`server/data/twiggy.db` via `better-sqlite3` with `node:sqlite` fallback) by default, and automatic **PostgreSQL** (`pg`) support whenever `DATABASE_URL` is configured (Neon, Supabase, or local Postgres).
-  - **Genie Agent (`/api/chat`)**: Multi-provider LLM engine via Vercel AI SDK (`@ai-sdk/google`, `@ai-sdk/openai`, `@ai-sdk/groq`, `@ai-sdk/openai-compatible` for OpenRouter) connected directly to `/mcp` over `StreamableHTTPClientTransport`, plus preference memory from past orders and code-level confirmation/safety gates.
+  - **Database**: **Supabase** (`@supabase/supabase-js`) configured via `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SECRET_KEY`, with schema in [`supabase/schema.sql`](supabase/schema.sql) and batch seeding of 120 restaurants, 3,000 dishes, and 3 demo personas.
+  - **Genie Agent (`/api/chat`)**: **Groq LLM** (`@ai-sdk/groq`, default `openai/gpt-oss-20b` with low-reasoning + compact MCP tool results) connected directly to `/mcp` over `StreamableHTTPClientTransport`, with past-order preference memory and code-level confirmation/safety gates.
 
 - **`web/` (Next.js 15 App Router + React 19 + Tailwind CSS v4)**
   - Streaming Genie chat with visible MCP tool-call trace accordions (`G1`).
@@ -22,21 +22,29 @@ Twiggy Genie is a full-stack AI food-ordering platform across 6 Indian cities (B
 
 ## Quick Start
 
-### 1. Configure Environment
+### 1. Configure Environment & Supabase Schema
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env` and add at least one LLM API key (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY`).  
-*(Alternatively, you can configure a temporary BYOK API key directly inside the web UI's **Profile & MCP** modal.)*
+1. Open your **Supabase Dashboard → SQL Editor**, paste the contents of [`supabase/schema.sql`](supabase/schema.sql), and click **Run** once to create all 11 tables and indexes.
+2. Edit `.env` and fill in:
+   - **`NEXT_PUBLIC_SUPABASE_URL`**: Your Supabase Project URL (`https://<ref>.supabase.co`).
+   - **`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`**: Your Supabase publishable key (`sb_publishable_...`).
+   - **`SUPABASE_SECRET_KEY`**: Your Supabase secret key (`sb_secret_...` from **Project Settings → API Keys**, required by the server to access RLS-protected tables).
+   - **`GROQ_API_KEY`**: Your Groq API key (free tier supported; defaults to `openai/gpt-oss-20b` for low token burn, override via `LLM_MODEL` if desired).
+   *(Alternatively, you can also enter a temporary Groq API key in the web UI's **Profile & MCP** modal.)*
 
-### 2. Install & Run
+### 2. Install, Seed & Run
 
 ```bash
 npm install
 npm --prefix server install
 npm --prefix web install
+
+# Seed Supabase (120 restaurants, 3,000 dishes, 3 demo users)
+npm run seed
 
 # Start both Express + MCP server (port 3001) and Next.js web app (port 3000)
 npm run dev
@@ -138,7 +146,7 @@ npm test
 
 ### End-to-End Intent Evals (M6)
 
-Ensure an LLM API key is set in `.env`, then run all 40 sample intents from `server/data/intents.json` end-to-end against `/api/eval/token` and `/mcp`:
+Ensure `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SECRET_KEY`, and `GROQ_API_KEY` are set in `.env` (and `supabase/schema.sql` has been run), then run all 40 sample intents from `server/data/intents.json` end-to-end against `/api/eval/token` and `/mcp`:
 
 ```bash
 npm run eval
@@ -153,4 +161,4 @@ npm --prefix server run eval -- --limit=25
 - Average latency (ms)
 - Estimated total LLM cost (USD)
 
-*(Run `npm run eval` after configuring your `.env` LLM key and paste your measured summary table here before submitting.)*
+*(Run `npm run eval` after configuring `SUPABASE_SECRET_KEY` and `GROQ_API_KEY` in `.env` and paste your measured summary table here before submitting.)*

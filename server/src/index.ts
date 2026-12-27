@@ -21,7 +21,7 @@ async function main() {
   const db = await createDbClient();
   const seeded = await seedDatabase(db);
   console.log(
-    `[Twiggy DB] Ready (${db.dialect}). Restaurants seeded: ${seeded.restaurantsSeeded}, dishes seeded: ${seeded.dishesSeeded}`
+    `[Twiggy DB] Supabase Ready. Restaurants seeded: ${seeded.restaurantsSeeded}, dishes seeded: ${seeded.dishesSeeded}`
   );
 
   const simulator = new OrderSimulator();
@@ -113,7 +113,6 @@ async function main() {
   const shutdown = async () => {
     simulator.stopAll();
     server.close();
-    await db.close();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);

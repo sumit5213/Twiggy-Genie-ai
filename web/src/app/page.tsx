@@ -71,9 +71,9 @@ export default function HomePage() {
   const [streaming, setStreaming] = useState(false);
   const [llmServerConfigured, setLlmServerConfigured] = useState<boolean>(true);
   const [llmOverride, setLlmOverride] = useState<LlmOverrideConfig>({
-    provider: 'auto',
+    provider: 'groq',
     apiKey: '',
-    model: '',
+    model: 'openai/gpt-oss-20b',
   });
 
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -244,9 +244,9 @@ export default function HomePage() {
 
     try {
       const llmPayload =
-        llmOverride.apiKey.trim() || llmOverride.provider !== 'auto' || llmOverride.model.trim()
+        llmOverride.apiKey.trim() || llmOverride.model.trim()
           ? {
-              provider: llmOverride.provider,
+              provider: 'groq',
               apiKey: llmOverride.apiKey.trim() || undefined,
               model: llmOverride.model.trim() || undefined,
             }
@@ -536,9 +536,8 @@ export default function HomePage() {
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>
-              No server LLM key detected in <code>.env</code>. Add{' '}
-              <code>GEMINI_API_KEY</code> / <code>OPENAI_API_KEY</code> / <code>GROQ_API_KEY</code>{' '}
-              or enter a temporary key in Settings.
+              No Groq API key detected in <code>.env</code>. Add <code>GROQ_API_KEY</code> or enter
+              a temporary Groq key in Settings.
             </span>
           </div>
           <button
