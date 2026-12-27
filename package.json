@@ -1,0 +1,21 @@
+{
+  "name": "twiggy-genie-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix web run dev\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix server run build && npm --prefix web run build",
+    "start": "concurrently -n server,web -c cyan,magenta \"npm --prefix server run start\" \"npm --prefix web run start\"",
+    "test": "npm --prefix server run test",
+    "eval": "npm --prefix server run eval",
+    "seed": "npm --prefix server run seed"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "dependencies": {
+    "twiggy-genie-workspace": "file:"
+  }
+}
